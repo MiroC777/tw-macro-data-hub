@@ -2,10 +2,10 @@ name: Daily Market Data Update
 
 on:
   schedule:
-    # 台灣時間週一至週五 16:30 (UTC 08:30)
+    # 台灣時間週一至週五 16:30 (UTC 08:30) - 更新台股收盤、Top 100 與籌碼
     - cron: '30 8 * * 1-5'
-    # 台灣時間週一至週五 07:30 (UTC 週日至週四 23:30)
-    - cron: '30 23 * * 0-4'
+    # 台灣時間週二至週六 07:30 (UTC 週一至週五 23:30) - 更新隔夜美股與全球總經
+    - cron: '30 23 * * 1-5'
   workflow_dispatch:
 
 permissions:

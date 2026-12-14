@@ -98,7 +98,8 @@ def fetch_twse_chips_finmind(session: requests.Session, start_date: str) -> pd.D
         if data1:
             df_m = pd.DataFrame(data1)
             df_m = df_m[df_m["name"] == "MarginPurchaseMoney"].copy()
-            df_m["margin_balance_bn"] = (pd.to_numeric(df_m["TodayBalance"], errors="coerce") / 1e5).round(2)
+            # 原始單位為元 -> 除以 1e8 轉換為億元
+            df_m["margin_balance_bn"] = (pd.to_numeric(df_m["TodayBalance"], errors="coerce") / 1e8).round(2)
             dfs.append(df_m[["date", "margin_balance_bn"]].drop_duplicates(subset=["date"]).set_index("date"))
     except Exception as e:
         logging.warning(f"FinMind 融資資料抓取失敗: {e}")
@@ -128,10 +129,19 @@ def update_global_macro(session: requests.Session):
     new_df = new_df.reset_index()
 
     if os.path.exists(MACRO_CSV):
-        combined = pd.concat([pd.read_csv(MACRO_CSV), new_df], ignore_index=True).sort_values("date").groupby("date", as_index=False).last()
+        old_df = pd.read_csv(MACRO_CSV)
+        # 自動修正既有歷史資料中多出 1,000 倍的融資餘額
+        if "margin_balance_bn" in old_df.columns:
+            mask = pd.to_numeric(old_df["margin_balance_bn"], errors="coerce") > 50000
+            old_df.loc[mask, "margin_balance_bn"] = (old_df.loc[mask, "margin_balance_bn"] / 1000).round(2)
+        combined = pd.concat([old_df, new_df], ignore_index=True).sort_values("date").groupby("date", as_index=False).last()
     else:
         combined = new_df.sort_values("date")
 
+    # 過濾週六 (5)、週日 (6) 的日期列
+    combined = combined[pd.to_datetime(combined["date"]).dt.weekday < 5].copy()
+
+    # 計算大盤融資餘額 5 日變動率 (%)
     if "margin_balance_bn" in combined.columns:
         combined["margin_5d_chg_pct"] = (combined["margin_balance_bn"].ffill().pct_change(periods=5) * 100).round(2)
 
