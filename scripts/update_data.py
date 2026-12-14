@@ -218,6 +218,48 @@ def fetch_twse_chips_and_futures_finmind(session: requests.Session, start_date: 
     return pd.concat(dfs, axis=1) if dfs else pd.DataFrame()
 
 
+def fetch_fred_series(session: requests.Session, series_id: str) -> pd.Series:
+    from io import StringIO
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+    r = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+    r.raise_for_status()
+    s = pd.read_csv(StringIO(r.text), index_col=0, parse_dates=True).iloc[:, 0]
+    return pd.to_numeric(s, errors="coerce").dropna()
+
+
+def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.DataFrame:
+    """新增 5 欄：fed_walcl_bn, fed_tga_bn, fed_rrp_bn, fed_net_liq_bn, fed_nl_4w_chg_pct（零前視 +2 天對齊）"""
+    try:
+        walcl = fetch_fred_series(session, "WALCL")
+        tga   = fetch_fred_series(session, "WTREGEN")
+        rrp   = fetch_fred_series(session, "RRPONTSYD")
+
+        walcl_b = walcl / 1000.0 if walcl.max() > 50000 else walcl
+        tga_b   = tga / 1000.0   if tga.max() > 50000   else tga
+        rrp_b   = rrp / 1000.0   if rrp.max() > 50000   else rrp
+
+        weekly = pd.DataFrame({"fed_walcl_bn": walcl_b})
+        weekly["fed_tga_bn"] = tga_b.reindex(weekly.index, method="ffill")
+        weekly["fed_rrp_bn"] = rrp_b.reindex(weekly.index, method="ffill")
+        weekly = weekly.dropna()
+        weekly["fed_net_liq_bn"] = weekly["fed_walcl_bn"] - weekly["fed_tga_bn"] - weekly["fed_rrp_bn"]
+        weekly["fed_nl_4w_chg_pct"] = weekly["fed_net_liq_bn"].pct_change(4) * 100.0
+
+        # H.4.1 週三數據於台北週五 05:30 公布 -> 延後 +2 天確保零前視
+        weekly.index = weekly.index + pd.Timedelta(days=2)
+
+        out = df.copy()
+        dt_idx = pd.to_datetime(out["date"])
+        aligned = weekly.reindex(dt_idx, method="ffill")
+        for col in ["fed_walcl_bn", "fed_tga_bn", "fed_rrp_bn", "fed_net_liq_bn", "fed_nl_4w_chg_pct"]:
+            out[col] = aligned[col].round(2).values
+        logging.info("已併入 FRED Fed 淨流動性 5 欄。")
+        return out
+    except Exception as e:
+        logging.warning(f"FRED 淨流動性抓取失敗，保留原欄位：{e}")
+        return df
+
+
 def update_global_macro(session: requests.Session):
     start_date = get_start_date(MACRO_CSV, lookback_days=14, required_cols=REQUIRED_MACRO_COLS)
     new_df = (
@@ -252,6 +294,7 @@ def update_global_macro(session: requests.Session):
 
     cutoff_date = (datetime.now() - timedelta(days=365 * 10)).strftime("%Y-%m-%d")
     combined = combined[combined["date"] >= cutoff_date].sort_values("date")
+    combined = merge_fed_net_liquidity(session, combined)
     combined.to_csv(MACRO_CSV, index=False)
     logging.info(f"已更新 {MACRO_CSV}，共 {len(combined)} 筆交易日資料，欄位數：{len(combined.columns)}。")
 
