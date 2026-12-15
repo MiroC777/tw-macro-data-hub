@@ -221,7 +221,7 @@ def fetch_twse_chips_and_futures_finmind(session: requests.Session, start_date: 
 def fetch_fred_series(session: requests.Session, series_id: str) -> pd.Series:
     from io import StringIO
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd=2016-01-01"
-    r = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+    r = session.get(url, headers={"User-Agent": "curl/8.5.0"}, timeout=30)
     r.raise_for_status()
     s = pd.read_csv(StringIO(r.text), index_col=0, parse_dates=True).iloc[:, 0]
     return pd.to_numeric(s, errors="coerce").dropna()
