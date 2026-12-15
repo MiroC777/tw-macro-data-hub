@@ -1,4 +1,4 @@
-﻿import os
+import os
 import time
 import logging
 from datetime import datetime, timedelta
@@ -54,25 +54,25 @@ def get_http_session() -> requests.Session:
 
 
 def get_start_date(csv_path: str, lookback_days: int = 14, required_cols: list = None) -> str:
-    """?交?獢?摮?撩撠?閬?雿?? 10 撟游??交?隞亥孛?澆??游?鋆??血????? N 憭?""
+    """若檔案不存在或缺少必要欄位，回傳 10 年前日期以觸發完整回補；否則僅回抓近 N 天"""
     ten_years_ago = (datetime.now() - timedelta(days=365 * 10)).strftime("%Y-%m-%d")
     if os.path.exists(csv_path):
         try:
             header_cols = pd.read_csv(csv_path, nrows=0).columns.tolist()
             if required_cols and any(c not in header_cols for c in required_cols):
-                logging.info(f"?菜葫??{csv_path} 蝻箏??唳?雿??? 10 撟湔風?脰??鋆?..")
+                logging.info(f"偵測到 {csv_path} 缺少新欄位，啟動 10 年歷史自動回補...")
                 return ten_years_ago
             df = pd.read_csv(csv_path, usecols=["date"])
             if not df.empty:
                 last_date = pd.to_datetime(df["date"]).max()
                 return (last_date - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
         except Exception as e:
-            logging.warning(f"霈???{csv_path} 憭望?嚗??撱箇? 10 撟渲??? {e}")
+            logging.warning(f"讀取既有 {csv_path} 失敗，將重新建立 10 年資料: {e}")
     return ten_years_ago
 
 
 def fetch_finmind_chunked(session: requests.Session, dataset: str, start_date: str, data_id: str = None, chunk_years: int = 2) -> pd.DataFrame:
-    """?挾??FinMind ??鞈?嚗??10 撟湔?鞎典之鞈??暹?"""
+    """分段向 FinMind 抓取資料，避免 10 年期貨大資料集逾時"""
     url = "https://api.finmindtrade.com/api/v4/data"
     start_dt = pd.to_datetime(start_date)
     end_dt = pd.to_datetime(datetime.now().strftime("%Y-%m-%d"))
@@ -94,7 +94,7 @@ def fetch_finmind_chunked(session: requests.Session, dataset: str, start_date: s
             if data:
                 frames.append(pd.DataFrame(data))
         except Exception as e:
-            logging.warning(f"FinMind {dataset} ({data_id}) {cur.date()}~{nxt.date()} ??憭望?: {e}")
+            logging.warning(f"FinMind {dataset} ({data_id}) {cur.date()}~{nxt.date()} 抓取失敗: {e}")
         cur = nxt + timedelta(days=1)
         if cur <= end_dt:
             time.sleep(0.5)
@@ -103,7 +103,7 @@ def fetch_finmind_chunked(session: requests.Session, dataset: str, start_date: s
 
 
 def fetch_global_macro_yf(start_date: str) -> pd.DataFrame:
-    logging.info(f"???? Yahoo Finance ?函?銵???甈???OHLC (??{start_date})...")
+    logging.info(f"開始抓取 Yahoo Finance 全球行情與加權指數 OHLC (自 {start_date})...")
     raw = yf.download(list(MACRO_TICKERS.keys()), start=start_date, auto_adjust=False, progress=False, threads=True)
     result = pd.DataFrame()
     for yf_sym, col_name in MACRO_TICKERS.items():
@@ -111,14 +111,14 @@ def fetch_global_macro_yf(start_date: str) -> pd.DataFrame:
             price_type = "Adj Close" if yf_sym == "0050.TW" else "Close"
             result[col_name] = raw[price_type][yf_sym] if isinstance(raw.columns, pd.MultiIndex) else raw[price_type]
         except Exception as e:
-            logging.warning(f"?⊥?閫?? {yf_sym}: {e}")
+            logging.warning(f"無法解析 {yf_sym}: {e}")
 
-    # 憓? 1~3嚗?甈??賊?擃?
+    # 增補 1~3：加權指數開高低
     for col_out, yf_col in [("TWII_open", "Open"), ("TWII_high", "High"), ("TWII_low", "Low")]:
         try:
             result[col_out] = raw[yf_col]["^TWII"] if isinstance(raw.columns, pd.MultiIndex) else raw[yf_col]
         except Exception as e:
-            logging.warning(f"?⊥?閫?? ^TWII {yf_col}: {e}")
+            logging.warning(f"無法解析 ^TWII {yf_col}: {e}")
 
     result.index = pd.to_datetime(result.index).strftime("%Y-%m-%d")
     result.index.name = "date"
@@ -127,7 +127,7 @@ def fetch_global_macro_yf(start_date: str) -> pd.DataFrame:
 
 def fetch_etf_panic_count(start_date: str) -> pd.Series:
     calc_start = (pd.to_datetime(start_date) - timedelta(days=45)).strftime("%Y-%m-%d")
-    logging.info(f"??閮?鋡怠? ETF ???? (??{calc_start})...")
+    logging.info(f"開始計算被動 ETF 恐慌指標 (自 {calc_start})...")
     raw = yf.download(TOP10_PASSIVE_ETFS, start=calc_start, auto_adjust=False, progress=False, threads=True)
     if raw.empty:
         return pd.Series(dtype=float, name="etf_panic_count")
@@ -140,17 +140,17 @@ def fetch_etf_panic_count(start_date: str) -> pd.Series:
 
 
 def fetch_twse_chips_and_futures_finmind(session: requests.Session, start_date: str) -> pd.DataFrame:
-    logging.info(f"?????啗蝐Ⅳ?之?斗?鈭日????/撠鞈? (FinMind嚗 {start_date})...")
+    logging.info(f"開始抓取台股籌碼、大盤成交額與台指期/小台資料 (FinMind，自 {start_date})...")
     dfs = []
 
-    # A. 憭抒??擗? (??-> ??)
+    # A. 大盤融資餘額 (元 -> 億元)
     df_m = fetch_finmind_chunked(session, "TaiwanStockTotalMarginPurchaseShortSale", start_date, chunk_years=5)
     if not df_m.empty and "name" in df_m.columns:
         df_m = df_m[df_m["name"] == "MarginPurchaseMoney"].copy()
         df_m["margin_balance_bn"] = (pd.to_numeric(df_m["TodayBalance"], errors="coerce") / 1e8).round(2)
         dfs.append(df_m[["date", "margin_balance_bn"]].drop_duplicates(subset=["date"]).set_index("date"))
 
-    # B. 銝之瘜犖?曇疏鞎瑁都頞?(??-> ??)
+    # B. 三大法人現貨買賣超 (元 -> 億元)
     df_i = fetch_finmind_chunked(session, "TaiwanStockTotalInstitutionalInvestors", start_date, chunk_years=5)
     if not df_i.empty and "name" in df_i.columns:
         df_i["net"] = (pd.to_numeric(df_i["buy"], errors="coerce") - pd.to_numeric(df_i["sell"], errors="coerce")) / 1e8
@@ -161,31 +161,31 @@ def fetch_twse_chips_and_futures_finmind(session: requests.Session, start_date: 
         out_i["dealer_net_bn"] = piv.get("Dealer_self", 0) + piv.get("Dealer_Hedging", 0)
         dfs.append(out_i.round(2))
 
-    # C. 憓? 4嚗之?斗?鈭日?憿?(??-> ??)
+    # C. 增補 4：大盤成交金額 (元 -> 億元)
     df_taiex = fetch_finmind_chunked(session, "TaiwanStockPrice", start_date, data_id="TAIEX", chunk_years=5)
     if not df_taiex.empty and "Trading_money" in df_taiex.columns:
         df_taiex["TWII_amount_bn"] = (pd.to_numeric(df_taiex["Trading_money"], errors="coerce") / 1e8).round(2)
         dfs.append(df_taiex[["date", "TWII_amount_bn"]].drop_duplicates(subset=["date"]).set_index("date"))
 
-    # D. 憓? 5 & 9嚗???亦 / 憭餈??嗥??
+    # D. 增補 5 & 9：台指期日盤 / 夜盤近月收盤價
     df_tx = fetch_finmind_chunked(session, "TaiwanFuturesDaily", start_date, data_id="TX", chunk_years=2)
     if not df_tx.empty and "contract_date" in df_tx.columns:
         df_tx = df_tx[~df_tx["contract_date"].astype(str).str.contains("/", na=False)].copy()
         df_tx["close"] = pd.to_numeric(df_tx["close"], errors="coerce")
         df_tx = df_tx[df_tx["close"] > 0].sort_values(["date", "contract_date"])
 
-        # ?亦 (position) 餈??嗥??
+        # 日盤 (position) 近月收盤價
         tx_day = df_tx[df_tx["trading_session"] == "position"].groupby("date")["close"].first().rename("txf_close")
         dfs.append(tx_day.round(2).to_frame())
 
-        # 憭 (after_market) 餈??嗥??
+        # 夜盤 (after_market) 近月收盤價
         tx_night = df_tx[df_tx["trading_session"] == "after_market"].groupby("date")["close"].first().rename("txf_night_close")
         dfs.append(tx_night.round(2).to_frame())
 
-    # E. 憓? 6嚗?鞈???芸像?楊??
+    # E. 增補 6：外資台指期未平倉淨口數
     df_tx_inst = fetch_finmind_chunked(session, "TaiwanFuturesInstitutionalInvestors", start_date, data_id="TX", chunk_years=3)
     if not df_tx_inst.empty and "institutional_investors" in df_tx_inst.columns:
-        df_f = df_tx_inst[df_tx_inst["institutional_investors"].isin(["憭?", "Foreign_Investors", "Foreign_Investor"])].copy()
+        df_f = df_tx_inst[df_tx_inst["institutional_investors"].isin(["外資", "Foreign_Investors", "Foreign_Investor"])].copy()
         if not df_f.empty:
             df_f["foreign_txf_oi"] = (
                 pd.to_numeric(df_f["long_open_interest_balance_volume"], errors="coerce")
@@ -193,7 +193,7 @@ def fetch_twse_chips_and_futures_finmind(session: requests.Session, start_date: 
             )
             dfs.append(df_f.groupby("date")["foreign_txf_oi"].sum().round(0).to_frame())
 
-    # F. 憓? 8嚗?嗅??啣?蝛箸? (%) = (-銝之瘜犖撠瘛冽撟喳?/ ?典??游??啁蜇?芸像?? * 100
+    # F. 增補 8：散戶小台多空比 (%) = (-三大法人小台淨未平倉 / 全市場小台總未平倉) * 100
     df_mtx_inst = fetch_finmind_chunked(session, "TaiwanFuturesInstitutionalInvestors", start_date, data_id="MTX", chunk_years=3)
     df_mtx_daily = fetch_finmind_chunked(session, "TaiwanFuturesDaily", start_date, data_id="MTX", chunk_years=2)
     if not df_mtx_inst.empty and not df_mtx_daily.empty:
@@ -228,7 +228,7 @@ def fetch_fred_series(session: requests.Session, series_id: str) -> pd.Series:
 
 
 def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.DataFrame:
-    """?啣? 5 甈?fed_walcl_bn, fed_tga_bn, fed_rrp_bn, fed_net_liq_bn, fed_nl_4w_chg_pct嚗?? +2 憭拙?朣?"""
+    """新增 5 欄：fed_walcl_bn, fed_tga_bn, fed_rrp_bn, fed_net_liq_bn, fed_nl_4w_chg_pct（零前視 +2 天對齊）"""
     try:
         walcl = fetch_fred_series(session, "WALCL")
         tga   = fetch_fred_series(session, "WTREGEN")
@@ -245,7 +245,7 @@ def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.D
         weekly["fed_net_liq_bn"] = weekly["fed_walcl_bn"] - weekly["fed_tga_bn"] - weekly["fed_rrp_bn"]
         weekly["fed_nl_4w_chg_pct"] = weekly["fed_net_liq_bn"].pct_change(4) * 100.0
 
-        # H.4.1 ?曹??豢??澆?曹? 05:30 ?砍? -> 撱嗅? +2 憭拍Ⅱ靽??
+        # H.4.1 週三數據於台北週五 05:30 公布 -> 延後 +2 天確保零前視
         weekly.index = weekly.index + pd.Timedelta(days=2)
 
         out = df.copy()
@@ -253,10 +253,10 @@ def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.D
         aligned = weekly.reindex(dt_idx, method="ffill")
         for col in ["fed_walcl_bn", "fed_tga_bn", "fed_rrp_bn", "fed_net_liq_bn", "fed_nl_4w_chg_pct"]:
             out[col] = aligned[col].round(2).values
-        logging.info("撌脖蔥??FRED Fed 瘛冽???5 甈?)
+        logging.info("已併入 FRED Fed 淨流動性 5 欄。")
         return out
     except Exception as e:
-        logging.warning(f"FRED 瘛冽??扳??仃??靽???雿?{e}")
+        logging.warning(f"FRED 淨流動性抓取失敗，保留原欄位：{e}")
         return df
 
 
@@ -279,14 +279,14 @@ def update_global_macro(session: requests.Session):
     else:
         combined = new_df.sort_values("date")
 
-    # ?蕪?勗 (5)?望 (6)
+    # 過濾週六 (5)、週日 (6)
     combined = combined[pd.to_datetime(combined["date"]).dt.weekday < 5].copy().sort_values("date")
 
-    # 閮?憭抒??擗? 5 ?亥??? (%)
+    # 計算大盤融資餘額 5 日變動率 (%)
     if "margin_balance_bn" in combined.columns:
         combined["margin_5d_chg_pct"] = (combined["margin_balance_bn"].ffill().pct_change(periods=5) * 100).round(2)
 
-    # 憓? 7嚗?蝞?鞈???芸像?憓???嚗?撠??潛??啗鈭斗??亦皜?
+    # 增補 7：計算外資台指期未平倉日增減口數（僅對有值的台股交易日相減）
     if "foreign_txf_oi" in combined.columns:
         valid_oi = pd.to_numeric(combined["foreign_txf_oi"], errors="coerce").dropna()
         combined["foreign_txf_oi_chg"] = np.nan
@@ -296,27 +296,27 @@ def update_global_macro(session: requests.Session):
     combined = combined[combined["date"] >= cutoff_date].sort_values("date")
     combined = merge_fed_net_liquidity(session, combined)
     combined.to_csv(MACRO_CSV, index=False)
-    logging.info(f"撌脫??{MACRO_CSV}嚗 {len(combined)} 蝑漱?鞈?嚗?雿嚗len(combined.columns)}??)
+    logging.info(f"已更新 {MACRO_CSV}，共 {len(combined)} 筆交易日資料，欄位數：{len(combined.columns)}。")
 
 
 def get_twse_top100_list(session: requests.Session) -> dict:
-    logging.info("??TWSE OpenAPI ??銝??砍撣澆? 100 憭批???..")
+    logging.info("向 TWSE OpenAPI 取得上市公司市值前 100 大名單...")
     df_info = pd.DataFrame(session.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", timeout=30).json())
     df_price = pd.DataFrame(session.get("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", timeout=30).json())
-    df_info = df_info[df_info["?砍隞??"].str.match(r"^\d{4}$", na=False)].copy()
-    df_info["shares"] = pd.to_numeric(df_info["撌脩銵??豢?TDR??潸??⊥"], errors="coerce")
+    df_info = df_info[df_info["公司代號"].str.match(r"^\d{4}$", na=False)].copy()
+    df_info["shares"] = pd.to_numeric(df_info["已發行普通股數或TDR原股發行股數"], errors="coerce")
     df_price["close"] = pd.to_numeric(df_price["ClosingPrice"], errors="coerce")
-    merged = pd.merge(df_info[["?砍隞??", "?砍蝪∠迂", "shares"]], df_price[["Code", "close"]], left_on="?砍隞??", right_on="Code", how="inner")
+    merged = pd.merge(df_info[["公司代號", "公司簡稱", "shares"]], df_price[["Code", "close"]], left_on="公司代號", right_on="Code", how="inner")
     merged["mkt_cap"] = merged["shares"] * merged["close"]
     top100 = merged.dropna(subset=["mkt_cap"]).sort_values("mkt_cap", ascending=False).head(100)
-    return {f"{row['?砍隞??']}.TW": row["?砍蝪∠迂"] for _, row in top100.iterrows()}
+    return {f"{row['公司代號']}.TW": row["公司簡稱"] for _, row in top100.iterrows()}
 
 
 def update_twse_top100(session: requests.Session):
     try:
         top100_map = get_twse_top100_list(session)
     except Exception as e:
-        logging.error(f"?⊥??? TWSE Top 100 ?: {e}")
+        logging.error(f"無法取得 TWSE Top 100 名單: {e}")
         return
 
     start_date = get_start_date(TOP100_CSV, lookback_days=10)
@@ -344,7 +344,7 @@ def update_twse_top100(session: requests.Session):
                 except Exception:
                     continue
         except Exception as e:
-            logging.warning(f"?寞活 {i} 銝?憭望?: {e}")
+            logging.warning(f"批次 {i} 下載失敗: {e}")
         time.sleep(1.5)
 
     if not frames:
@@ -364,7 +364,7 @@ def update_twse_top100(session: requests.Session):
     cutoff_date = (datetime.now() - timedelta(days=365 * 10)).strftime("%Y-%m-%d")
     combined = combined[combined["date"] >= cutoff_date].sort_values(["date", "ticker"])
     combined.to_csv(TOP100_CSV, index=False)
-    logging.info(f"撌脫??{TOP100_CSV}嚗 {len(combined)} 蝑?亦?鞈???)
+    logging.info(f"已更新 {TOP100_CSV}，共 {len(combined)} 筆個股日線資料。")
 
 
 if __name__ == "__main__":
