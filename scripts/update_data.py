@@ -1,7 +1,7 @@
 import os
 import time
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import numpy as np
 import requests
@@ -246,6 +246,7 @@ def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.D
         weekly["fed_nl_4w_chg_pct"] = weekly["fed_net_liq_bn"].pct_change(4) * 100.0
 
         # H.4.1 週三數據於台北週五 05:30 公布 -> 延後 +2 天確保零前視
+        weekly["fed_obs_date"] = weekly.index.strftime("%Y-%m-%d")
         weekly.index = weekly.index + pd.Timedelta(days=2)
 
         out = df.copy()
@@ -253,6 +254,7 @@ def merge_fed_net_liquidity(session: requests.Session, df: pd.DataFrame) -> pd.D
         aligned = weekly.reindex(dt_idx, method="ffill")
         for col in ["fed_walcl_bn", "fed_tga_bn", "fed_rrp_bn", "fed_net_liq_bn", "fed_nl_4w_chg_pct"]:
             out[col] = aligned[col].round(2).values
+        out["fed_obs_date"] = aligned["fed_obs_date"].values
         logging.info("已併入 FRED Fed 淨流動性 5 欄。")
         return out
     except Exception as e:
@@ -295,6 +297,18 @@ def update_global_macro(session: requests.Session):
     cutoff_date = (datetime.now() - timedelta(days=365 * 10)).strftime("%Y-%m-%d")
     combined = combined[combined["date"] >= cutoff_date].sort_values("date")
     combined = merge_fed_net_liquidity(session, combined)
+    now_utc8 = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    if "fetched_at_utc8" not in combined.columns:
+        combined["fetched_at_utc8"] = now_utc8
+    else:
+        combined["fetched_at_utc8"] = combined["fetched_at_utc8"].fillna(now_utc8)
+        combined.loc[combined["date"].isin(new_df["date"]), "fetched_at_utc8"] = now_utc8
+    combined["tw_obs_date"] = combined["date"].where(pd.to_numeric(combined["TWII"], errors="coerce").notna()).ffill()
+    combined["us_obs_date"] = combined["date"].where(
+        pd.to_numeric(combined["SOX"], errors="coerce").notna() | pd.to_numeric(combined["VIX"], errors="coerce").notna()
+    ).ffill()
+    if "fed_obs_date" not in combined.columns:
+        combined["fed_obs_date"] = combined["date"].where(pd.to_numeric(combined.get("fed_net_liq_bn"), errors="coerce").notna()).ffill()
     combined.to_csv(MACRO_CSV, index=False)
     logging.info(f"已更新 {MACRO_CSV}，共 {len(combined)} 筆交易日資料，欄位數：{len(combined.columns)}。")
 
@@ -363,6 +377,12 @@ def update_twse_top100(session: requests.Session):
 
     cutoff_date = (datetime.now() - timedelta(days=365 * 10)).strftime("%Y-%m-%d")
     combined = combined[combined["date"] >= cutoff_date].sort_values(["date", "ticker"])
+    c_num = pd.to_numeric(combined["close"], errors="coerce")
+    ac_num = pd.to_numeric(combined["adj_close"], errors="coerce")
+    ratio = np.where((c_num > 0) & ac_num.notna(), ac_num / c_num, 1.0)
+    combined["adj_open"] = (pd.to_numeric(combined["open"], errors="coerce") * ratio).round(4)
+    combined["adj_high"] = (pd.to_numeric(combined["high"], errors="coerce") * ratio).round(4)
+    combined["adj_low"] = (pd.to_numeric(combined["low"], errors="coerce") * ratio).round(4)
     combined.to_csv(TOP100_CSV, index=False)
     logging.info(f"已更新 {TOP100_CSV}，共 {len(combined)} 筆個股日線資料。")
 
