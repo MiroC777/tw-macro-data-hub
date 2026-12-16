@@ -28,7 +28,9 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run data update script
-        run: python scripts/update_data.py
+        run: |
+          python scripts/update_data.py
+          python scripts/update_guardrails.py
 
       - name: Commit and push if data changed
         run: |
