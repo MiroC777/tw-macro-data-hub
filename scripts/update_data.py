@@ -313,11 +313,19 @@ def update_global_macro(session: requests.Session):
     logging.info(f"已更新 {MACRO_CSV}，共 {len(combined)} 筆交易日資料，欄位數：{len(combined.columns)}。")
 
 
+LISTING_DATE_MAP = {}
+
+
 def get_twse_top100_list(session: requests.Session) -> dict:
     logging.info("向 TWSE OpenAPI 取得上市公司市值前 100 大名單...")
     df_info = pd.DataFrame(session.get("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", timeout=30).json())
     df_price = pd.DataFrame(session.get("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", timeout=30).json())
     df_info = df_info[df_info["公司代號"].str.match(r"^\d{4}$", na=False)].copy()
+    for _, _r in df_info.iterrows():
+        _tk = str(_r.get("\u516c\u53f8\u4ee3\u865f", "")).strip()
+        _ld = "".join(ch for ch in str(_r.get("\u4e0a\u5e02\u65e5\u671f", "")) if ch.isdigit())
+        if _tk and len(_ld) == 8:
+            LISTING_DATE_MAP[_tk] = f"{_ld[:4]}-{_ld[4:6]}-{_ld[6:8]}"
     df_info["shares"] = pd.to_numeric(df_info["已發行普通股數或TDR原股發行股數"], errors="coerce")
     df_price["close"] = pd.to_numeric(df_price["ClosingPrice"], errors="coerce")
     merged = pd.merge(df_info[["公司代號", "公司簡稱", "shares"]], df_price[["Code", "close"]], left_on="公司代號", right_on="Code", how="inner")
@@ -383,6 +391,28 @@ def update_twse_top100(session: requests.Session):
     combined["adj_open"] = (pd.to_numeric(combined["open"], errors="coerce") * ratio).round(4)
     combined["adj_high"] = (pd.to_numeric(combined["high"], errors="coerce") * ratio).round(4)
     combined["adj_low"] = (pd.to_numeric(combined["low"], errors="coerce") * ratio).round(4)
+    if "listing_date" not in combined.columns:
+        combined["listing_date"] = ""
+    mapped_ld = combined["ticker"].astype(str).map(LISTING_DATE_MAP)
+    combined["listing_date"] = mapped_ld.fillna(combined["listing_date"].fillna(""))
+    combined["is_listed"] = (combined["listing_date"] == "") | (combined["date"] >= combined["listing_date"])
+    _o = pd.to_numeric(combined["open"], errors="coerce")
+    _h = pd.to_numeric(combined["high"], errors="coerce")
+    _l = pd.to_numeric(combined["low"], errors="coerce")
+    _c = pd.to_numeric(combined["close"], errors="coerce")
+    _v = pd.to_numeric(combined["volume"], errors="coerce").fillna(0)
+    _bad_ohlc = (_o < _l - 1e-6) | (_o > _h + 1e-6) | (_c < _l - 1e-6) | (_c > _h + 1e-6) | (_h < _l - 1e-6)
+    _flags = []
+    for _is_l, _bo, _zv in zip(combined["is_listed"].tolist(), _bad_ohlc.tolist(), (_v <= 0).tolist()):
+        _f = []
+        if not _is_l:
+            _f.append("PRE_LISTING")
+        if _bo:
+            _f.append("OHLC_INCONSISTENT")
+        if _zv:
+            _f.append("ZERO_VOLUME")
+        _flags.append("|".join(_f) if _f else "OK")
+    combined["data_flag"] = _flags
     combined.to_csv(TOP100_CSV, index=False)
     logging.info(f"已更新 {TOP100_CSV}，共 {len(combined)} 筆個股日線資料。")
 
